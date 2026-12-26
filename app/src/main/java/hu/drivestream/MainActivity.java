@@ -17,7 +17,7 @@ public class MainActivity extends Activity {
         l.setOrientation(LinearLayout.VERTICAL);
         l.setPadding(48, 48, 48, 48);
         EditText link = new EditText(this);
-        link.setHint("Drive vagy közvetlen https link (.iso, .chd, .zip)");
+        link.setHint("Drive vagy közvetlen https link (.iso, .chd, .zip, .7z)");
         Button save = new Button(this);
         save.setText("Játék hozzáadása");
         Button clear = new Button(this);
@@ -61,6 +61,10 @@ public class MainActivity extends Activity {
                         File out = DriveProvider.local(this, id);
                         name = unzip(id, out, info);
                         size = out.length();
+                    } else if (name.toLowerCase().endsWith(".7z")) {
+                        File out = DriveProvider.local(this, id);
+                        name = un7z(id, out, info);
+                        size = out.length();
                     } else {
                         c = Drive.open(id, 0, 0);
                         String range = c.getHeaderField("Content-Range");
@@ -96,6 +100,58 @@ public class MainActivity extends Activity {
             msg = "Mentési hiba: " + e.getMessage();
         }
         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    /** A 7z nem olvasható folyamként: előbb letölti az egészet, kicsomagol, majd törli az archívumot. */
+    private String un7z(String id, File out, TextView info) throws java.io.IOException {
+        out.getParentFile().mkdirs();
+        File archive = new File(out.getPath() + ".7z.tmp");
+        File tmp = new File(out.getPath() + ".tmp");
+        try {
+            HttpURLConnection c = (HttpURLConnection) Drive.url(id).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(60000);
+            try (java.io.InputStream in = c.getInputStream();
+                 java.io.OutputStream o = new java.io.FileOutputStream(archive)) {
+                byte[] buf = new byte[65536];
+                long done = 0, shown = 0;
+                for (int r; (r = in.read(buf)) > 0; ) {
+                    o.write(buf, 0, r);
+                    done += r;
+                    if (done - shown >= 10 * 1048576) { shown = done; progress(info, "Letöltés", done); }
+                }
+            } finally {
+                c.disconnect();
+            }
+            try (org.apache.commons.compress.archivers.sevenz.SevenZFile z =
+                         new org.apache.commons.compress.archivers.sevenz.SevenZFile(archive)) {
+                for (org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry e; (e = z.getNextEntry()) != null; ) {
+                    String n = e.getName().substring(e.getName().lastIndexOf('/') + 1);
+                    if (e.isDirectory() || !n.toLowerCase().matches(".*\\.(iso|chd|cso|bin)")) continue;
+                    try (java.io.OutputStream o = new java.io.FileOutputStream(tmp)) {
+                        byte[] buf = new byte[65536];
+                        long done = 0, shown = 0;
+                        for (int r; (r = z.read(buf)) > 0; ) {
+                            o.write(buf, 0, r);
+                            done += r;
+                            if (done - shown >= 10 * 1048576) { shown = done; progress(info, "Kicsomagolás", done); }
+                        }
+                    }
+                    if (!tmp.renameTo(out)) throw new java.io.IOException("Nem sikerült menteni");
+                    return n.replace('|', '_');
+                }
+                throw new java.io.IOException("A 7z-ben nincs .iso, .chd, .cso vagy .bin fájl");
+            } catch (OutOfMemoryError e) {
+                throw new java.io.IOException("Kevés a memória ehhez a 7z fájlhoz");
+            }
+        } finally {
+            archive.delete();
+            tmp.delete();
+        }
+    }
+
+    private void progress(TextView info, String what, long bytes) {
+        runOnUiThread(() -> info.setText(what + ": " + bytes / 1048576 + " MB (ne zárd be az appot)"));
     }
 
     /** Letöltés közben csomagolja ki az első játékfájlt; a zipet magát nem menti el. */
