@@ -81,8 +81,7 @@ public class MainActivity extends Activity {
 
         clear.setOnClickListener(v -> {
             BlockCache.wipe(DriveProvider.root(this));
-            stopService(new android.content.Intent(this, StreamService.class));
-            finishAndRemoveTask();
+            startService(new android.content.Intent(this, StreamService.class).setAction("STOP"));
         });
     }
 
