@@ -24,15 +24,12 @@ public class MainActivity extends Activity {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         l.addView(link); l.addView(save); l.addView(clear); Button copy = new Button(this);
-        copy.setText("Napló másolása");
-        copy.setOnClickListener(v -> {
-            String text;
-            try { text = new String(java.nio.file.Files.readAllBytes(DriveProvider.logFile(this).toPath())); }
-            catch (java.io.IOException e) { text = "Üres a napló."; }
-            getSystemService(android.content.ClipboardManager.class)
-                    .setPrimaryClip(android.content.ClipData.newPlainText("log", text));
-            info.setText("Napló a vágólapon.");
-        });
+        copy.setText("Napló mentése");
+        copy.setOnClickListener(v -> startActivityForResult(
+                new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                        .setType("text/plain")
+                        .putExtra(android.content.Intent.EXTRA_TITLE, "drivestream-naplo.txt"), 1));
         l.addView(copy); l.addView(info); l.addView(list);
         ScrollView scroll = new ScrollView(this);
         scroll.setFitsSystemWindows(true);
@@ -69,6 +66,19 @@ public class MainActivity extends Activity {
             BlockCache.wipe(DriveProvider.root(this));
             finishAndRemoveTask();
         });
+    }
+
+    @Override protected void onActivityResult(int req, int result, android.content.Intent data) {
+        if (req != 1 || result != RESULT_OK || data == null) return;
+        String msg = "Napló elmentve.";
+        try (java.io.OutputStream out = getContentResolver().openOutputStream(data.getData())) {
+            File log = DriveProvider.logFile(this);
+            if (log.exists()) java.nio.file.Files.copy(log.toPath(), out);
+            else out.write("Ures a naplo.".getBytes());
+        } catch (java.io.IOException e) {
+            msg = "Mentési hiba: " + e.getMessage();
+        }
+        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show();
     }
 
     private void changed() {

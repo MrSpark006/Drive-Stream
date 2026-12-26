@@ -1,121 +1,107 @@
 package hu.drivestream;
 
-import android.content.Context;
-import android.content.SharedPreferences;
-import android.database.Cursor;
-import android.database.MatrixCursor;
-import android.os.*;
-import android.os.storage.StorageManager;
-import android.provider.DocumentsContract.Document;
-import android.provider.DocumentsContract.Root;
-import android.provider.DocumentsProvider;
-import android.system.ErrnoException;
-import android.system.OsConstants;
-import java.io.*;
-import java.util.*;
+import android.app.Activity;
+import android.net.Uri;
+import android.os.Bundle;
+import android.widget.*;
+import java.io.File;
+import java.net.*;
 
-public class DriveProvider extends DocumentsProvider {
-    private static final String[] DOC = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_FLAGS};
+public class MainActivity extends Activity {
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(48, 48, 48, 48);
+        EditText link = new EditText(this);
+        link.setHint("Google Drive link (.iso vagy .chd)");
+        Button save = new Button(this);
+        save.setText("Játék hozzáadása");
+        Button clear = new Button(this);
+        clear.setText("Kilépés és adatok törlése");
+        TextView info = new TextView(this);
+        info.setText("A lista elemét hosszan nyomva törölheted.");
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        l.addView(link); l.addView(save); l.addView(clear); Button copy = new Button(this);
+        copy.setText("Napló mentése");
+        copy.setOnClickListener(v -> startActivityForResult(
+                new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                        .setType("text/plain")
+                        .putExtra(android.content.Intent.EXTRA_TITLE, "drivestream-naplo.txt"), 1));
+        l.addView(copy); l.addView(info); l.addView(list);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFitsSystemWindows(true);
+        scroll.addView(l);
+        setContentView(scroll);
+        refresh(list);
 
-    static File logFile(Context c) { return new File(c.getFilesDir(), "log.txt"); }
+        save.setOnClickListener(v -> {
+            String id = Drive.id(link.getText().toString());
+            if (id == null) { info.setText("Ez nem Drive fájl link."); return; }
+            info.setText("Ellenőrzés...");
+            new Thread(() -> {
+                String msg;
+                try {
+                    HttpURLConnection c = Drive.open(id, 0, 0);
+                    String range = c.getHeaderField("Content-Range");
+                    long size = Long.parseLong(range.substring(range.indexOf('/') + 1));
+                    String cd = String.valueOf(c.getHeaderField("Content-Disposition"));
+                    String name = cd.contains("filename=\"") ? cd.split("filename=\"")[1].split("\"")[0] : "game.iso";
+                    c.disconnect();
+                    getSharedPreferences("games", MODE_PRIVATE).edit()
+                            .putString(id, size + "|" + name).commit();
+                    changed();
+                    msg = "Kész: " + name + " (" + size / 1048576 + " MB)\nAz emulátorban a fájlválasztóban válaszd a DriveStream mappát.";
+                } catch (Exception e) {
+                    msg = "Hiba: " + e.getMessage();
+                }
+                final String m = msg;
+                runOnUiThread(() -> { info.setText(m); link.setText(""); refresh(list); });
+            }).start();
+        });
 
-    static synchronized void log(Context c, String m) {
-        File f = logFile(c);
-        try (FileWriter w = new FileWriter(f, f.length() < 100000)) {
-            w.write(System.currentTimeMillis() % 1000000 + " " + m + "\n");
-        } catch (IOException ignored) { }
+        clear.setOnClickListener(v -> {
+            BlockCache.wipe(DriveProvider.root(this));
+            finishAndRemoveTask();
+        });
     }
 
-    private static final Map<String, BlockCache> open = new HashMap<>();
-    private static final Map<String, Integer> users = new HashMap<>();
-
-    private SharedPreferences prefs() { return getContext().getSharedPreferences("games", Context.MODE_PRIVATE); }
-
-    static File root(Context c) { return new File(c.getCacheDir(), "games"); }
-
-    // induláskor az előző futásból maradt adat törlése
-    @Override public boolean onCreate() { BlockCache.wipe(root(getContext())); return true; }
-
-    private synchronized static BlockCache acquire(File root, String id, long size) {
-        users.merge(id, 1, Integer::sum);
-        return open.computeIfAbsent(id, k -> new BlockCache(root, id, size));
+    @Override protected void onActivityResult(int req, int result, android.content.Intent data) {
+        if (req != 1 || result != RESULT_OK || data == null) return;
+        String msg = "Napló elmentve.";
+        try (java.io.OutputStream out = getContentResolver().openOutputStream(data.getData())) {
+            File log = DriveProvider.logFile(this);
+            if (log.exists()) java.nio.file.Files.copy(log.toPath(), out);
+            else out.write("Ures a naplo.".getBytes());
+        } catch (java.io.IOException e) {
+            msg = "Mentési hiba: " + e.getMessage();
+        }
+        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show();
     }
 
-    private synchronized static void release(String id) {
-        if (users.merge(id, -1, Integer::sum) > 0) return;
-        users.remove(id);
-        BlockCache c = open.remove(id);
-        if (c != null) c.delete();
+    private void changed() {
+        getContentResolver().notifyChange(Uri.parse(
+                "content://hu.drivestream.docs/document/root/children"), null);
     }
 
-    @Override public Cursor queryRoots(String[] p) {
-        MatrixCursor c = new MatrixCursor(p != null ? p : new String[]{Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID,
-                Root.COLUMN_TITLE, Root.COLUMN_ICON, Root.COLUMN_FLAGS});
-        c.newRow().add(Root.COLUMN_ROOT_ID, "r").add(Root.COLUMN_DOCUMENT_ID, "root")
-                .add(Root.COLUMN_TITLE, "DriveStream").add(Root.COLUMN_ICON, android.R.drawable.ic_menu_upload)
-                .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_IS_CHILD);
-        return c;
-    }
-
-    private void add(MatrixCursor c, String docId) {
-        boolean dir = docId.equals("root");
-        String v = dir ? "0|DriveStream" : prefs().getString(docId, null);
-        if (v == null) return;
-        String[] g = v.split("\\|", 2);
-        c.newRow().add(Document.COLUMN_DOCUMENT_ID, docId).add(Document.COLUMN_DISPLAY_NAME, g[1])
-                .add(Document.COLUMN_MIME_TYPE, dir ? Document.MIME_TYPE_DIR : "application/octet-stream")
-                .add(Document.COLUMN_SIZE, Long.parseLong(g[0])).add(Document.COLUMN_FLAGS, 0)
-                .add(Document.COLUMN_LAST_MODIFIED, 1000000000000L);
-    }
-
-    @Override public Cursor queryDocument(String docId, String[] p) {
-        log(getContext(), "doc " + (p == null ? "" : String.join(",", p)));
-        MatrixCursor c = new MatrixCursor(p != null ? p : DOC);
-        add(c, docId);
-        return c;
-    }
-
-    @Override public Cursor queryChildDocuments(String parent, String[] p, String sort) {
-        log(getContext(), "lista " + parent);
-        MatrixCursor c = new MatrixCursor(p != null ? p : DOC);
-        for (String id : prefs().getAll().keySet()) add(c, id);
-        return c;
-    }
-
-    @Override public boolean isChildDocument(String parent, String child) { return parent.equals("root"); }
-
-    @Override public ParcelFileDescriptor openDocument(String docId, String mode, CancellationSignal s)
-            throws FileNotFoundException {
-        log(getContext(), "megnyitas mod=" + mode);
-        String v = prefs().getString(docId, null);
-        if (v == null || !mode.equals("r")) throw new FileNotFoundException();
-        final long size = Long.parseLong(v.split("\\|", 2)[0]);
-        final BlockCache cache = acquire(root(getContext()), docId, size);
-        final HandlerThread t = new HandlerThread("drive");
-        t.start();
-        try {
-            return getContext().getSystemService(StorageManager.class).openProxyFileDescriptor(
-                    ParcelFileDescriptor.MODE_READ_ONLY, new ProxyFileDescriptorCallback() {
-                        int reads;
-                        @Override public long onGetSize() { return size; }
-                        @Override public int onRead(long off, int len, byte[] data) throws ErrnoException {
-                            try {
-                                int n = cache.read(off, len, data);
-                                if (reads++ < 30) log(getContext(), "olvas " + off + " " + len + " -> " + n);
-                                return n;
-                            } catch (Exception e) {
-                                log(getContext(), "HIBA " + off + " " + e);
-                                throw new ErrnoException("read", OsConstants.EIO);
-                            }
-                        }
-                        @Override public void onRelease() { log(getContext(), "bezaras"); release(docId); t.quitSafely(); }
-                    }, new Handler(t.getLooper()));
-        } catch (IOException e) {
-            release(docId);
-            t.quitSafely();
-            log(getContext(), "HIBA megnyitas " + e);
-            throw new FileNotFoundException(e.getMessage());
+    private void refresh(LinearLayout list) {
+        list.removeAllViews();
+        for (java.util.Map.Entry<String, ?> g : getSharedPreferences("games", MODE_PRIVATE).getAll().entrySet()) {
+            String[] v = String.valueOf(g.getValue()).split("\\|", 2);
+            TextView row = new TextView(this);
+            row.setText(v[1] + " (" + Long.parseLong(v[0]) / 1048576 + " MB)");
+            row.setTextSize(18);
+            row.setPadding(0, 24, 0, 24);
+            row.setOnLongClickListener(x -> {
+                getSharedPreferences("games", MODE_PRIVATE).edit().remove(g.getKey()).commit();
+                BlockCache.wipe(new File(DriveProvider.root(this), g.getKey()));
+                changed();
+                refresh(list);
+                return true;
+            });
+            list.addView(row);
         }
     }
 }
