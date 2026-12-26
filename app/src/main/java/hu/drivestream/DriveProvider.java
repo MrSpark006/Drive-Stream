@@ -35,7 +35,13 @@ public class DriveProvider extends DocumentsProvider {
     static File root(Context c) { return new File(c.getCacheDir(), "games"); }
 
     // induláskor az előző futásból maradt adat törlése
-    @Override public boolean onCreate() { BlockCache.wipe(root(getContext())); return true; }
+    @Override public boolean onCreate() { BlockCache.wipe(root(getContext()));
+        Drive.urls = getContext().getSharedPreferences("urls", Context.MODE_PRIVATE);
+        return true;
+    }
+
+    /** zipből kicsomagolt játékok (megmaradnak újraindítás után is) */
+    static File local(Context c, String id) { return new File(new File(c.getFilesDir(), "zips"), id); }
 
     private synchronized static BlockCache acquire(File root, String id, long size) {
         users.merge(id, 1, Integer::sum);
@@ -90,6 +96,8 @@ public class DriveProvider extends DocumentsProvider {
         log(getContext(), "megnyitas mod=" + mode);
         String v = prefs().getString(docId, null);
         if (v == null || !mode.equals("r")) throw new FileNotFoundException();
+        File unzipped = local(getContext(), docId);
+        if (unzipped.exists()) return ParcelFileDescriptor.open(unzipped, ParcelFileDescriptor.MODE_READ_ONLY);
         final long size = Long.parseLong(v.split("\\|", 2)[0]);
         final BlockCache cache = acquire(root(getContext()), docId, size);
         final HandlerThread t = new HandlerThread("drive");

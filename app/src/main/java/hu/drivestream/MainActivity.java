@@ -17,7 +17,7 @@ public class MainActivity extends Activity {
         l.setOrientation(LinearLayout.VERTICAL);
         l.setPadding(48, 48, 48, 48);
         EditText link = new EditText(this);
-        link.setHint("Google Drive link (.iso vagy .chd)");
+        link.setHint("Drive vagy közvetlen https link (.iso, .chd, .zip)");
         Button save = new Button(this);
         save.setText("Játék hozzáadása");
         Button clear = new Button(this);
@@ -41,18 +41,32 @@ public class MainActivity extends Activity {
         refresh(list);
 
         save.setOnClickListener(v -> {
-            String id = Drive.id(link.getText().toString());
-            if (id == null) { info.setText("Ez nem Drive fájl link."); return; }
+            String id = Drive.key(link.getText().toString());
+            if (id == null) { info.setText("Ez nem Drive fájl link és nem https link."); return; }
             info.setText("Ellenőrzés...");
             new Thread(() -> {
                 String msg;
                 try {
-                    HttpURLConnection c = Drive.open(id, 0, 0);
-                    String range = c.getHeaderField("Content-Range");
-                    long size = Long.parseLong(range.substring(range.indexOf('/') + 1));
-                    String cd = String.valueOf(c.getHeaderField("Content-Disposition"));
-                    String name = cd.contains("filename=\"") ? cd.split("filename=\"")[1].split("\"")[0] : "game.iso";
+                    HttpURLConnection c = (HttpURLConnection) Drive.url(id).openConnection();
+                    c.setConnectTimeout(15000);
+                    c.setReadTimeout(30000);
+                    c.setRequestProperty("Range", "bytes=0-0");
+                    int code = c.getResponseCode();
+                    if (code >= 400 || String.valueOf(c.getContentType()).startsWith("text/html"))
+                        throw new java.io.IOException("Nem letölthető fájl (" + code + "), lejárt a link?");
+                    String name = Drive.name(c, id);
                     c.disconnect();
+                    long size;
+                    if (name.toLowerCase().endsWith(".zip")) {
+                        File out = DriveProvider.local(this, id);
+                        name = unzip(id, out, info);
+                        size = out.length();
+                    } else {
+                        c = Drive.open(id, 0, 0);
+                        String range = c.getHeaderField("Content-Range");
+                        size = Long.parseLong(range.substring(range.indexOf('/') + 1));
+                        c.disconnect();
+                    }
                     getSharedPreferences("games", MODE_PRIVATE).edit()
                             .putString(id, size + "|" + name).commit();
                     changed();
@@ -85,6 +99,40 @@ public class MainActivity extends Activity {
         android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show();
     }
 
+    /** Letöltés közben csomagolja ki az első játékfájlt; a zipet magát nem menti el. */
+    private String unzip(String id, File out, TextView info) throws java.io.IOException {
+        out.getParentFile().mkdirs();
+        File tmp = new File(out.getPath() + ".tmp");
+        HttpURLConnection c = (HttpURLConnection) Drive.url(id).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(60000);
+        try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(c.getInputStream())) {
+            for (java.util.zip.ZipEntry e; (e = zip.getNextEntry()) != null; ) {
+                String n = e.getName().substring(e.getName().lastIndexOf('/') + 1);
+                if (e.isDirectory() || !n.toLowerCase().matches(".*\\.(iso|chd|cso|bin)")) continue;
+                try (java.io.OutputStream o = new java.io.FileOutputStream(tmp)) {
+                    byte[] buf = new byte[65536];
+                    long done = 0, shown = 0;
+                    for (int r; (r = zip.read(buf)) > 0; ) {
+                        o.write(buf, 0, r);
+                        done += r;
+                        if (done - shown >= 10 * 1048576) {
+                            shown = done;
+                            final long mb = done / 1048576;
+                            runOnUiThread(() -> info.setText("Letöltés és kicsomagolás: " + mb + " MB (ne zárd be az appot)"));
+                        }
+                    }
+                }
+                if (!tmp.renameTo(out)) throw new java.io.IOException("Nem sikerült menteni");
+                return n.replace('|', '_');
+            }
+            throw new java.io.IOException("A zipben nincs .iso, .chd, .cso vagy .bin fájl");
+        } finally {
+            tmp.delete();
+            c.disconnect();
+        }
+    }
+
     private void changed() {
         getContentResolver().notifyChange(Uri.parse(
                 "content://hu.drivestream.docs/document/root/children"), null);
@@ -101,6 +149,8 @@ public class MainActivity extends Activity {
             row.setOnLongClickListener(x -> {
                 getSharedPreferences("games", MODE_PRIVATE).edit().remove(g.getKey()).commit();
                 BlockCache.wipe(new File(DriveProvider.root(this), g.getKey()));
+                DriveProvider.local(this, g.getKey()).delete();
+                getSharedPreferences("urls", MODE_PRIVATE).edit().remove(g.getKey()).commit();
                 changed();
                 refresh(list);
                 return true;
