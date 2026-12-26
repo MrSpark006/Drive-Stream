@@ -23,7 +23,17 @@ public class MainActivity extends Activity {
         info.setText("A lista elemét hosszan nyomva törölheted.");
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        l.addView(link); l.addView(save); l.addView(clear); l.addView(info); l.addView(list);
+        l.addView(link); l.addView(save); l.addView(clear); Button copy = new Button(this);
+        copy.setText("Napló másolása");
+        copy.setOnClickListener(v -> {
+            String text;
+            try { text = new String(java.nio.file.Files.readAllBytes(DriveProvider.logFile(this).toPath())); }
+            catch (java.io.IOException e) { text = "Üres a napló."; }
+            getSystemService(android.content.ClipboardManager.class)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("log", text));
+            info.setText("Napló a vágólapon.");
+        });
+        l.addView(copy); l.addView(info); l.addView(list);
         ScrollView scroll = new ScrollView(this);
         scroll.setFitsSystemWindows(true);
         scroll.addView(l);
