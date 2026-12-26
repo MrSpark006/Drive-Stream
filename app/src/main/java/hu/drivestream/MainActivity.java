@@ -10,6 +10,9 @@ import java.net.*;
 public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 2);
+        startForegroundService(new android.content.Intent(this, StreamService.class));
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
         l.setPadding(48, 48, 48, 48);
@@ -64,6 +67,7 @@ public class MainActivity extends Activity {
 
         clear.setOnClickListener(v -> {
             BlockCache.wipe(DriveProvider.root(this));
+            stopService(new android.content.Intent(this, StreamService.class));
             finishAndRemoveTask();
         });
     }

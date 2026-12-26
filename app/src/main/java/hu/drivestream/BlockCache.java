@@ -69,7 +69,9 @@ class BlockCache {
                     if (n % 32 == 0) trim(dir.getParentFile());
                     return f;
                 } catch (IOException e) {
-                    if (attempt == 3) throw e;
+                    if (attempt == 8) throw e;
+                    try { Thread.sleep(attempt * 1000L); } // rövid netkimaradás átvészelése
+                    catch (InterruptedException stop) { throw e; }
                 }
             }
         }
